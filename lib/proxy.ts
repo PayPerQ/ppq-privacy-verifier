@@ -164,8 +164,8 @@ const NO_KEY_MESSAGE =
  * a compiled-in list goes stale whenever a model is added or retired, and a
  * republish was the only fix. The baked-in list is a FALLBACK for the offline
  * case, not the source of truth. A `private/*` id is sent upstream as
- * X-Private-Model and, without the prefix, as the body's model; nothing else
- * in the proxy is per-model.
+ * X-Private-Model and, as its `upstream_model` or else without the prefix, as
+ * the body's model; nothing else in the proxy is per-model.
  */
 const PRIVATE_PREFIX = "private/";
 const PRIVATE_MODEL_ID_RE = /^private\/[\w.-]+$/;
@@ -190,6 +190,15 @@ const FALLBACK_PRIVATE_MODEL_ALIASES: Record<string, string> = {
   "private/kimi-k3": "private/kimi-k3-1-pro",
   "private/glm-5-2": "private/glm-5-3",
 };
+/**
+ * Models Tinfoil serves under another id than the PPQ id without `private/`
+ * (a dated build behind an undated id). The API advertises it as
+ * `upstream_model` on the /v1/models entry; this copy is the offline fallback.
+ */
+const UPSTREAM_MODEL_ID_RE = /^[\w.-]+$/;
+const FALLBACK_PRIVATE_UPSTREAM_IDS: Record<string, string> = {
+  "private/deepseek-v4-1-flash": "deepseek-v4-1-flash-1214",
+};
 /** A long-running proxy re-reads the catalog on an unknown private/* id, at most this often. */
 const CATALOG_REFRESH_MIN_MS = 60_000;
 
@@ -197,6 +206,8 @@ interface CatalogSnapshot {
   ids: string[];
   /** Retired id → live id it is served as. */
   aliases: Record<string, string>;
+  /** Live id → the id placed in the sealed body, where it is not the id without the prefix. */
+  upstreamIds: Record<string, string>;
 }
 
 async function fetchPrivateCatalog(
@@ -215,10 +226,14 @@ async function fetchPrivateCatalog(
     // or unexpected list can never widen what gets sealed to Tinfoil.
     const ids = new Set<string>();
     const aliasPairs: [string, string][] = [];
+    const upstreamIds: Record<string, string> = {};
     for (const m of body.data as any[]) {
       const id = m && typeof m.id === "string" ? m.id : "";
       if (PRIVATE_MODEL_ID_RE.test(id) && (m.type === undefined || m.type === "chat")) {
         ids.add(id);
+        if (typeof m.upstream_model === "string" && UPSTREAM_MODEL_ID_RE.test(m.upstream_model)) {
+          upstreamIds[id] = m.upstream_model;
+        }
         if (Array.isArray(m.aliases)) {
           for (const a of m.aliases) {
             if (typeof a === "string" && PRIVATE_MODEL_ID_RE.test(a)) aliasPairs.push([a, id]);
@@ -230,7 +245,7 @@ async function fetchPrivateCatalog(
     // A live id is never shadowed by an alias.
     const aliases: Record<string, string> = {};
     for (const [a, id] of aliasPairs) if (!ids.has(a)) aliases[a] = id;
-    return { ids: [...ids], aliases };
+    return { ids: [...ids], aliases, upstreamIds };
   } catch (err: any) {
     logger?.debug?.(`private model catalog lookup failed (${err?.message}); using fallback`);
     return null;
@@ -240,11 +255,13 @@ async function fetchPrivateCatalog(
 class PrivateCatalog {
   ids: string[];
   aliases: Record<string, string>;
+  upstreamIds: Record<string, string>;
   source: "api" | "fallback";
   private lastRefresh = 0;
   constructor(snap: CatalogSnapshot | null, private readonly apiBase: string, private readonly logger: Logger) {
     this.ids = snap?.ids ?? FALLBACK_PRIVATE_MODELS;
     this.aliases = snap?.aliases ?? FALLBACK_PRIVATE_MODEL_ALIASES;
+    this.upstreamIds = snap?.upstreamIds ?? FALLBACK_PRIVATE_UPSTREAM_IDS;
     this.source = snap ? "api" : "fallback";
     this.lastRefresh = Date.now();
   }
@@ -256,6 +273,12 @@ class PrivateCatalog {
     const live = Object.prototype.hasOwnProperty.call(this.aliases, id) ? this.aliases[id] : undefined;
     return live && this.has(live) ? live : undefined;
   }
+  /** The id to place in the sealed body for a live private id. */
+  upstreamIdOf(id: string): string {
+    return Object.prototype.hasOwnProperty.call(this.upstreamIds, id)
+      ? this.upstreamIds[id]
+      : id.slice(PRIVATE_PREFIX.length);
+  }
   /** Re-read the catalog, rate-limited; returns true when the list changed. */
   async refresh(): Promise<boolean> {
     if (Date.now() - this.lastRefresh < CATALOG_REFRESH_MIN_MS) return false;
@@ -264,9 +287,11 @@ class PrivateCatalog {
     if (!snap) return false;
     const changed =
       snap.ids.join(",") !== this.ids.join(",") ||
-      JSON.stringify(snap.aliases) !== JSON.stringify(this.aliases);
+      JSON.stringify(snap.aliases) !== JSON.stringify(this.aliases) ||
+      JSON.stringify(snap.upstreamIds) !== JSON.stringify(this.upstreamIds);
     this.ids = snap.ids;
     this.aliases = snap.aliases;
+    this.upstreamIds = snap.upstreamIds;
     this.source = "api";
     if (changed) this.logger.info(`Private models updated: ${snap.ids.join(", ")}`);
     return changed;
@@ -325,7 +350,7 @@ function resolveModel(rawModel: unknown, catalog: PrivateCatalog): ResolvedModel
     if (!live) return null;
     modelId = live;
   }
-  return { modelId, enclaveModelId: modelId.slice(PRIVATE_PREFIX.length) };
+  return { modelId, enclaveModelId: catalog.upstreamIdOf(modelId) };
 }
 
 /**

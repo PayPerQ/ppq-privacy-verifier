@@ -97,7 +97,7 @@ Tell the user PPQ Private Mode is configured. Available encrypted models:
 - `private/llama3-3-70b` -- Open-source tasks
 - `private/glm-5-3` -- Agentic engineering with long-horizon tool use, 1M context
 - `private/gemma4-31b` -- Vision plus text with thinking mode, 262K context
-- `private/deepseek-v4-1-flash` -- Multimodal refresh with vision input, 1M context
+- `private/deepseek-v4-1-flash` -- DeepSeek V4.1 Flash (1214 build), multimodal refresh with vision input, 1M context
 - `private/inkling-2-small` -- Thinking Machines Lab multimodal model with adjustable reasoning, 524K context
 
 Switch with: `openclaw models set private/kimi-k3-1-pro`

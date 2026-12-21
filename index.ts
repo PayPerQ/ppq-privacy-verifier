@@ -192,7 +192,7 @@ export default function register(api: any) {
         },
         {
           id: "private/deepseek-v4-1-flash",
-          name: "DeepSeek V4.1 Flash (Private)",
+          name: "DeepSeek V4.1 Flash 1214 (Private)",
           reasoning: true,
           input: ["text", "image"],
           // $0.60 / $1.45 × 1.055; cached input $0.01 × 1.055 (hp #723).
