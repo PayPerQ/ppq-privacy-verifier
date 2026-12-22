@@ -153,32 +153,20 @@ export async function convertDocumentParts(
  * attested Tinfoil client, exactly as the web app does.
  */
 export function createDocumentConverter(
-  encryptedFetch: (url: string, init: RequestInit) => Promise<Response>,
-  apiBase: string,
+  encryptedFetch: (relayPath: string, init: RequestInit) => Promise<Response>,
   auth: string
 ): DocumentConverter {
   return async (bytes, filename, mimeType) => {
     const form = new FormData();
     form.append("files", new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
 
-    let res: Response;
-    try {
-      res = await encryptedFetch(`${apiBase}/private/v1/convert/file`, {
-        method: "POST",
-        headers: { Authorization: auth, "x-query-source": "api" },
-        body: form,
-      });
-    } catch (err: any) {
-      // Pre-enclave auth/balance errors come back as plain JSON without EHBP
-      // headers, which the secure client reports as a ProtocolError.
-      if (err?.name === "ProtocolError") {
-        throw new DocumentError(
-          "Document conversion was rejected — check your API key and that your balance covers the conversion fee.",
-          402
-        );
-      }
-      throw err;
-    }
+    // Pre-enclave auth/balance refusals come back unsealed with their own
+    // status, which the secure client hands over as an ordinary response.
+    const res = await encryptedFetch("v1/convert/file", {
+      method: "POST",
+      headers: { Authorization: auth, "x-query-source": "api" },
+      body: form,
+    });
 
     if (!res.ok) {
       const detail = await res.text().catch(() => "");

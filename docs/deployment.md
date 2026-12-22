@@ -7,6 +7,13 @@ publishing it on a network, and calling it from a web page.
 One fact drives all of it: **the proxy holds your API key and spends it on
 behalf of whoever can reach it.** A reachable proxy is a funded AI endpoint.
 
+## Node version
+
+Run outside Docker, the proxy needs Node 22.23.4 or later on the 22 line,
+24.22.1 or later on the 24 line, or 26.12.1 and up (the requirement of the
+attestation verifier it uses since 0.9.0). The Docker image already ships a
+suitable Node.
+
 ## Docker
 
 ```bash

@@ -1,9 +1,9 @@
 {
   "name": "ppq-private-mode",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
   },
   "description": "Verify PPQ.AI's privacy yourself. A local proxy that checks the attestation of the enclave your request is headed for and encrypts it to that enclave before it leaves your machine. Standalone or OpenClaw plugin.",
   "license": "MIT",
@@ -31,7 +31,7 @@
     "@peculiar/x509": "^1.14.3",
     "cbor-x": "^1.6.4",
     "ehbp": "^0.2.0",
-    "tinfoil": "^1.1.11",
+    "tinfoil": "^2.1.0",
     "zod": "^4.0.0"
   },
   "peerDependencies": {
