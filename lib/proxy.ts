@@ -24,7 +24,6 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import type { SecureClient, VerificationDocument } from "tinfoil";
 import {
   anthropicToOpenAI,
   openAIToAnthropicResponse,
@@ -40,6 +39,19 @@ import {
 } from "./documents.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
+
+/** What the startup attestation of the private-model enclave established. */
+export interface PrivateEnclaveVerification {
+  /** The attested enclave host. */
+  enclaveHost: string;
+  /** Digest of the enclave release the attestation was matched to. */
+  codeFingerprint: string;
+}
+
+/** Tinfoil's model router: the enclave PPQ's `/private` relay forwards sealed requests to. */
+export const PRIVATE_ENCLAVE_HOST = "inference.tinfoil.sh";
+/** The source repository whose signed releases that enclave must be running. */
+export const PRIVATE_ENCLAVE_REPO = "tinfoilsh/confidential-model-router";
 
 export interface ProxyConfig {
   /**
@@ -87,7 +99,7 @@ export interface ProxyConfig {
 export interface ProxyHandle {
   port: number;
   server: http.Server;
-  verification: VerificationDocument | null;
+  verification: PrivateEnclaveVerification | null;
   /** Live private model ids (resolved from the API at startup, refreshed on a miss). */
   privateModels: () => string[];
   close: () => Promise<void>;
@@ -672,31 +684,42 @@ export async function startProxy(config: ProxyConfig, logger: Logger): Promise<P
   }
 
   // Dynamic import to avoid loading at module level
-  const { SecureClient: SC } = await import("tinfoil");
+  const { EnclaveHTTPClient, attestationRelay } = await import("tinfoil");
 
   logger.info("Initializing encrypted connection to secure enclave...");
 
-  const client = new SC({
-    baseURL: `${apiBase}/private/`,
-    attestationBundleURL: `${apiBase}/private`,
-    transport: "ehbp",
-  });
+  // Attestation happens here: `create` fetches the enclave's attestation
+  // document for a fresh nonce (through PPQ's relay, which is not trusted with
+  // it), verifies it against the pinned repository, and only then returns. The
+  // client verifies again by itself when the verification expires or the
+  // enclave's key changes. Bodies are sealed to the attested key (EHBP) and
+  // travel through the same relay.
+  const privateRelay = `${apiBase}/private`;
+  const client = await EnclaveHTTPClient.create(
+    PRIVATE_ENCLAVE_HOST,
+    { kind: "repoPin", repo: PRIVATE_ENCLAVE_REPO },
+    {
+      transport: { kind: "ehbp", proxyURL: privateRelay },
+      fetchAttestation: attestationRelay(privateRelay),
+    }
+  );
 
-  // Perform attestation — verifies enclave code fingerprint
-  await client.ready();
+  // A report without verified facts cannot come out of a successful `create`;
+  // refuse to serve anything if one ever does.
+  const facts = (await client.ensureVerified()).verifiedFacts;
+  if (!facts) throw new Error("Enclave attestation returned no verified facts");
+  const verification: PrivateEnclaveVerification = {
+    enclaveHost: PRIVATE_ENCLAVE_HOST,
+    codeFingerprint: facts.codeDigest,
+  };
+  logger.info(
+    `Attestation verified — enclave: ${verification.enclaveHost}, ` +
+      `code fingerprint: ${verification.codeFingerprint.slice(0, 16)}...`
+  );
 
-  let verification: VerificationDocument | null = null;
-  try {
-    verification = client.getVerificationDocument();
-    logger.info(
-      `Attestation verified — enclave: ${verification?.enclaveHost || "unknown"}, ` +
-        `code fingerprint: ${verification?.codeFingerprint?.slice(0, 16) || "unknown"}...`
-    );
-  } catch {
-    logger.info("Attestation completed (verification document unavailable)");
-  }
-
-  const encryptedFetch = client.fetch;
+  /** Sealed fetch of a path under the `/private` relay, e.g. `v1/chat/completions`. */
+  const encryptedFetch = (relayPath: string, init: RequestInit): Promise<Response> =>
+    client.fetch(new URL(relayPath, client.baseURL), init);
 
   const catalog = new PrivateCatalog(await fetchPrivateCatalog(apiBase, logger), apiBase, logger);
   logger.info(
@@ -757,7 +780,7 @@ export async function startProxy(config: ProxyConfig, logger: Logger): Promise<P
     if (toolId) {
       headers["X-Tool-Id"] = toolId;
     }
-    return encryptedFetch(`${apiBase}/private/v1/chat/completions`, {
+    return encryptedFetch("v1/chat/completions", {
       method: "POST",
       headers,
       body: JSON.stringify(openaiBody),
@@ -774,7 +797,7 @@ export async function startProxy(config: ProxyConfig, logger: Logger): Promise<P
   ): Promise<void> {
     const count = await convertDocumentParts(
       openaiBody,
-      createDocumentConverter(encryptedFetch, apiBase, upstreamAuth),
+      createDocumentConverter(encryptedFetch, upstreamAuth),
       upstreamAuth
     );
     if (count && config.debug) {
